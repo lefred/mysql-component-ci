@@ -4,23 +4,33 @@ ARG BASE_IMAGE=quay.io/mariadb-foundation/bb-worker:almalinux8-bintar
 FROM ${BASE_IMAGE}
 USER root
 ARG EXTRA_PACKAGES="clamav-devel"
-# EL8/EL9 build with gcc-toolset-14 (picked up by MySQL's CMake); EL10's system
-# GCC is 14. The EL release is recorded so the build workflow can check it.
+ARG MYSQL_VERSION
+# Each MySQL release pins the gcc-toolset its CMake looks for on EL8/EL9
+# (8.0/8.4: 12, 9.0-9.3: 13, 9.4+: 13/14), so install the one(s) its
+# CMakeLists.txt names. EL10 uses the system GCC. The EL release is recorded
+# so the build workflow can check it.
 RUN set -eux; \
     el="$(. /etc/os-release && echo "${VERSION_ID%%.*}")"; \
     case "$el" in 8|9|10) ;; *) echo "Unsupported EL release: $el" >&2; exit 1 ;; esac; \
     dnf install -y dnf-plugins-core epel-release; \
     if [ "$el" = 8 ]; then dnf config-manager --set-enabled powertools; else dnf config-manager --set-enabled crb; fi; \
-    toolset=; \
-    if [ "$el" != 10 ]; then \
-      toolset="gcc-toolset-14-gcc gcc-toolset-14-gcc-c++ gcc-toolset-14-binutils gcc-toolset-14-annobin-annocheck gcc-toolset-14-annobin-plugin-gcc"; \
-    fi; \
     dnf install -y --allowerasing \
       gcc gcc-c++ make cmake bison flex perl git python3 which findutils procps-ng diffutils file \
       openssl-devel ncurses-devel zlib-devel libtirpc-devel rpcgen libaio-devel numactl-devel \
       systemd-devel libcurl-devel libarchive-devel \
       rpm-build dpkg ca-certificates curl tar gzip bzip2 \
-      $toolset ${EXTRA_PACKAGES}; \
+      ${EXTRA_PACKAGES}; \
+    if [ "$el" != 10 ]; then \
+      echo "${MYSQL_VERSION}" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; \
+      toolsets="$(curl -fsSL --retry 3 "https://raw.githubusercontent.com/mysql/mysql-server/mysql-${MYSQL_VERSION}/CMakeLists.txt" \
+        | grep -oE '/opt/rh/gcc-toolset-[0-9]+' | sed 's|.*-||' | sort -u)"; \
+      [ -n "$toolsets" ] || { echo "No gcc-toolset found in MySQL ${MYSQL_VERSION} CMakeLists.txt" >&2; exit 1; }; \
+      pkgs=; \
+      for t in $toolsets; do \
+        pkgs="$pkgs gcc-toolset-$t-gcc gcc-toolset-$t-gcc-c++ gcc-toolset-$t-binutils gcc-toolset-$t-annobin-annocheck gcc-toolset-$t-annobin-plugin-gcc"; \
+      done; \
+      dnf install -y $pkgs; \
+    fi; \
     dnf clean all; \
     id buildbot >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash buildbot; \
     mkdir -p /home/buildbot/bin; \
@@ -28,7 +38,6 @@ RUN set -eux; \
 COPY sdk/prepare /home/buildbot/bin/prepare-component-sdk
 RUN chmod 0755 /home/buildbot/bin/prepare-component-sdk && chown -R buildbot:buildbot /home/buildbot
 USER buildbot
-ARG MYSQL_VERSION
 RUN /home/buildbot/bin/prepare-component-sdk
 # Keep helper changes separate from the expensive configured-source layer.
 USER root

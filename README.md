@@ -18,7 +18,9 @@ Images must be public for the reusable workflow; no images are assumed to exist.
 
 EL8 images use the AlmaLinux 8 MariaDB build worker, EL9/EL10 images plain
 `almalinux:9`/`almalinux:10`; the Containerfile adds the same dependency set to
-both. EL8/EL9 build with `gcc-toolset-14`, EL10 with its system GCC 14.
+both. EL8/EL9 build with the `gcc-toolset-N` that the MySQL release's own
+`CMakeLists.txt` expects (12 for 8.0/8.4, 13 or 14 for 9.x), EL10 with its
+system GCC.
 It checks out the exact upstream `mysql-X.Y.Z` tag into
 `/home/buildbot/mysql-server`, verifies the tag, detaches HEAD, and configures
 `build/` with RelWithDebInfo, system OpenSSL, unit tests disabled, and Router disabled.

@@ -403,6 +403,10 @@ jobs:
             echo '::error::This SDK image predates rpm/deb packaging; rebuild it or set package_formats: tgz'
             exit 1
           fi
+          if [[ -d "$GITHUB_WORKSPACE/component-source/packaging" ]] && ! grep -q packaging_dir "$helper"; then
+            echo '::error::The component has a packaging/ directory, but this SDK image predates maintainer scripts; rebuild it'
+            exit 1
+          fi
           "$helper"
           shopt -s nullglob
           cd dist

@@ -297,6 +297,21 @@ debs only get what `deb_depends` lists (the same value for every codename). No d
 `rpm_requires`/`deb_depends` is set, because package names differ between
 MySQL Community, distribution and Percona builds.
 
+A component that needs maintainer scripts, for what a file list cannot express
+(an owner that only exists on the target, such as `mysql`, or a set-user-ID
+helper), keeps them in its repository:
+
+| File | Becomes |
+| --- | --- |
+| `packaging/deb/preinst`, `postinst`, `prerm`, `postrm` | the deb's maintainer script of that name (mode `0755`) |
+| `packaging/rpm/pre`, `post`, `preun`, `postun` | the rpm's `%pre`, `%post`, `%preun`, `%postun` (run with `/bin/sh`) |
+
+They are optional and used as they are; each format gets only its own. The
+rpm and deb are built for every codename and EL release from the same scripts,
+so they must work on all of them. SDK images prepared before this support
+ignore `packaging/`: the workflow then stops with an error asking to rebuild
+the image.
+
 SDK images prepared before rpm/deb support install `rpm-build`/`dpkg` on the fly
 but carry the old `package-component`; the workflow then stops with an error
 unless `package_formats: tgz`. Rebuild those images to get the new helper.

@@ -180,6 +180,13 @@ stage_system() {
   done < <(cd "$package_root" && find . \( -type f -o -type l \) -printf '%P\0')
 }
 
+# Optional maintainer scripts, from the component's packaging/ directory:
+#   packaging/deb/{preinst,postinst,prerm,postrm}  -> DEBIAN/<name>
+#   packaging/rpm/{pre,post,preun,postun}          -> %pre, %post, ... (/bin/sh)
+# They are for what a file list cannot express, such as an owner that only
+# exists on the target (chown mysql) or a set-user-ID helper.
+packaging_dir="${COMPONENT_SOURCE:-$GITHUB_WORKSPACE/component-source}/packaging"
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -219,6 +226,15 @@ server release. Activate it with:
 %install
 cp -a '${buildroot}/.' %{buildroot}/
 
+EOF
+        for scriptlet in pre post preun postun; do
+          if [[ -f "${packaging_dir}/rpm/${scriptlet}" ]]; then
+            printf '%%%s -p /bin/sh\n' "$scriptlet"
+            sed 's/%/%%/g' "${packaging_dir}/rpm/${scriptlet}"
+            echo
+          fi
+        done
+        cat <<EOF
 %files
 %defattr(-,root,root,-)
 EOF
@@ -268,6 +284,11 @@ EOF
       if [[ -d "${debroot}/etc" ]]; then
         (cd "$debroot" && find etc -type f -printf '/%p\n' | sort) > "${debroot}/DEBIAN/conffiles"
       fi
+      for maintscript in preinst postinst prerm postrm; do
+        if [[ -f "${packaging_dir}/deb/${maintscript}" ]]; then
+          install -m 0755 "${packaging_dir}/deb/${maintscript}" "${debroot}/DEBIAN/${maintscript}"
+        fi
+      done
       deb_version="${system_version}-${system_release}+mysql${mysql_version}"
       # Debs built on a Debian/Ubuntu SDK carry its codename (~noble, ~trixie)
       # so each release's package has its own filename.

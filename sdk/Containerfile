@@ -19,7 +19,17 @@ ARG MYSQL_VERSION
 # images did before Fedora support. debian:sid reports the testing codename,
 # so it is told apart by its apt suite. Ubuntu 23.04+ images ship an "ubuntu"
 # user with UID 1000, which is removed so buildbot keeps UID 1000.
+# MySQL releases before 26.10 reject OpenSSL 4 (Fedora 45, Ubuntu 26.10): on
+# Fedora the openssl3-devel compat package replaces openssl-devel; Debian and
+# Ubuntu have no OpenSSL 3 headers next to OpenSSL 4, so the build stops.
 RUN set -eux; \
+    echo "${MYSQL_VERSION}" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; \
+    mysql_raw="https://raw.githubusercontent.com/mysql/mysql-server/mysql-${MYSQL_VERSION}"; \
+    needs_openssl3() { \
+      ssl_major="$(sed -n 's/^# *define  *OPENSSL_VERSION_MAJOR  *\([0-9][0-9]*\).*/\1/p' /usr/include/openssl/opensslv.h)"; \
+      [ "${ssl_major:-0}" -ge 4 ] || return 1; \
+      ! curl -fsSL --retry 3 "$mysql_raw/cmake/ssl.cmake" | grep -q 'OPENSSL_VERSION_MAJOR VERSION_GREATER_EQUAL'; \
+    }; \
     os="$(. /etc/os-release && echo "$ID")"; \
     el=; \
     case "$os" in \
@@ -40,9 +50,13 @@ RUN set -eux; \
       apt-get install -y --no-install-recommends \
         build-essential cmake bison flex perl git python3 findutils procps diffutils file pkg-config \
         libssl-dev libncurses-dev zlib1g-dev libtirpc-dev rpcsvc-proto libaio-dev libnuma-dev \
-        libsystemd-dev libcurl4-openssl-dev libarchive-dev \
+        libsystemd-dev libudev-dev libcurl4-openssl-dev libarchive-dev \
         dpkg-dev binutils ca-certificates curl tar gzip bzip2 \
         ${EXTRA_DEB_PACKAGES}; \
+      if needs_openssl3; then \
+        echo "MySQL ${MYSQL_VERSION} does not support OpenSSL $ssl_major ($dist has no OpenSSL 3 headers): use MySQL 26.10 or later here" >&2; \
+        exit 1; \
+      fi; \
       rm -rf /var/lib/apt/lists/*; \
     else \
       if [ -n "$el" ]; then \
@@ -55,9 +69,9 @@ RUN set -eux; \
         systemd-devel libcurl-devel libarchive-devel \
         rpm-build dpkg ca-certificates curl tar gzip bzip2 \
         ${EXTRA_PACKAGES}; \
+      if needs_openssl3; then dnf install -y --allowerasing openssl3-devel; fi; \
       if [ -n "$el" ] && [ "$el" != 10 ]; then \
-        echo "${MYSQL_VERSION}" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; \
-        toolsets="$(curl -fsSL --retry 3 "https://raw.githubusercontent.com/mysql/mysql-server/mysql-${MYSQL_VERSION}/CMakeLists.txt" \
+        toolsets="$(curl -fsSL --retry 3 "$mysql_raw/CMakeLists.txt" \
           | grep -oE '/opt/rh/gcc-toolset-[0-9]+' | sed 's|.*-||' | sort -u)"; \
         [ -n "$toolsets" ] || { echo "No gcc-toolset found in MySQL ${MYSQL_VERSION} CMakeLists.txt" >&2; exit 1; }; \
         pkgs=; \

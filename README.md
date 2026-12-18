@@ -31,6 +31,12 @@ releases were written for: Oracle publishes packages only for some series and
 releases (for example 8.4 up to Fedora 43, 9.7 on Fedora 42-44), so prefer
 recent MySQL releases on recent distributions (`resolute`, `stonking`, `sid`,
 recent Fedora), and expect an older release to fail to compile there.
+
+MySQL releases before 26.10 do not support OpenSSL 4, the system OpenSSL of
+Fedora 45 and Ubuntu 26.10 (`stonking`). On Fedora the SDK then installs the
+`openssl3-devel` compat package instead (the RPM then requires `openssl3-libs`'
+`libssl.so.3`); Ubuntu has no OpenSSL 3 headers next to OpenSSL 4, so preparing
+a pre-26.10 `stonking` SDK stops with an error: use 26.10 or later there.
 It checks out the exact upstream `mysql-X.Y.Z` tag into
 `/home/buildbot/mysql-server`, verifies the tag, detaches HEAD, and configures
 `build/` with RelWithDebInfo, system OpenSSL, unit tests disabled, and Router disabled.

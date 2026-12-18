@@ -11,16 +11,26 @@ The helpers never request a server or global build.
 Set repository Actions secrets `SDK_REGISTRY_USER` and `SDK_REGISTRY_PASSWORD`
 for a registry account with push access. Dispatch
 [prepare-sdk.yml](.github/workflows/prepare-sdk.yml) with an exact `mysql_version`
-(such as `8.4.6`), an `el_version` (`8`, `9` or `10`) and your `image_repository`.
-EL8 images are tagged `<version>` (as before); EL9/EL10 images `<version>-el<N>`.
+(such as `8.4.6`), a `distribution` (`el8`, `el9`, `el10`, `fc43`, `fc44`,
+`fc45`, or an Ubuntu/Debian codename: `jammy`, `noble`, `resolute`,
+`stonking`, `bookworm`, `trixie`, `sid`) and your `image_repository`. EL8
+images are tagged `<version>` (as before); the others
+`<version>-<distribution>`, such as `8.4.6-el10`, `8.4.6-fc43` or
+`8.4.6-noble`.
 The default destination is `quay.io/lefred14/mysql-component-build`.
 Images must be public for the reusable workflow; no images are assumed to exist.
 
 EL8 images use the AlmaLinux 8 MariaDB build worker, EL9/EL10 images plain
-`almalinux:9`/`almalinux:10`; the Containerfile adds the same dependency set to
-both. EL8/EL9 build with the `gcc-toolset-N` that the MySQL release's own
-`CMakeLists.txt` expects (12 for 8.0/8.4, 13 or 14 for 9.x), EL10 with its
-system GCC.
+`almalinux:9`/`almalinux:10`, Fedora images plain `fedora:N`, Ubuntu and Debian
+images plain `ubuntu:<codename>`/`debian:<codename>`; the Containerfile adds the
+same dependency set to all (with apt package names on Ubuntu/Debian). EL8/EL9
+build with the `gcc-toolset-N` that the MySQL release's own `CMakeLists.txt`
+expects (12 for 8.0/8.4, 13 or 14 for 9.x), the others with their system GCC.
+Recent Fedora, Ubuntu and Debian GCCs are much newer than what older MySQL
+releases were written for: Oracle publishes packages only for some series and
+releases (for example 8.4 up to Fedora 43, 9.7 on Fedora 42-44), so prefer
+recent MySQL releases on recent distributions (`resolute`, `stonking`, `sid`,
+recent Fedora), and expect an older release to fail to compile there.
 It checks out the exact upstream `mysql-X.Y.Z` tag into
 `/home/buildbot/mysql-server`, verifies the tag, detaches HEAD, and configures
 `build/` with RelWithDebInfo, system OpenSSL, unit tests disabled, and Router disabled.
@@ -39,12 +49,29 @@ podman build -f sdk/Containerfile \
   --build-arg BASE_IMAGE=docker.io/library/almalinux:10 \
   --build-arg MYSQL_VERSION=8.4.6 \
   -t localhost/mysql-component-build:8.4.6-el10 .
+
+# Fedora 43
+podman build -f sdk/Containerfile \
+  --build-arg BASE_IMAGE=docker.io/library/fedora:43 \
+  --build-arg MYSQL_VERSION=8.4.6 \
+  -t localhost/mysql-component-build:8.4.6-fc43 .
+
+# Ubuntu 24.04 (Debian works the same with debian:<codename>)
+podman build -f sdk/Containerfile \
+  --build-arg BASE_IMAGE=docker.io/library/ubuntu:noble \
+  --build-arg MYSQL_VERSION=8.4.6 \
+  -t localhost/mysql-component-build:8.4.6-noble .
 ```
 
-`BASE_IMAGE` must be an EL8, EL9 or EL10 (AlmaLinux-compatible) image; the
-Containerfile creates the `buildbot` user when missing and records the EL
-release in `/home/buildbot/mysql-sdk-el`. `EXTRA_PACKAGES` supplies
-whitespace-separated RPM packages (default `clamav-devel`).
+`BASE_IMAGE` must be an EL8, EL9 or EL10 (AlmaLinux-compatible), a Fedora, an
+Ubuntu or a Debian image; the Containerfile creates the `buildbot` user (UID
+1000, replacing the `ubuntu` user of recent Ubuntu images) when missing and
+records the distribution (`el8`, `fc43`, `noble`, `sid`, ...) in
+`/home/buildbot/mysql-sdk-dist` (and, on EL, the EL release in
+`/home/buildbot/mysql-sdk-el`). `EXTRA_PACKAGES` supplies whitespace-separated
+RPM packages (default `clamav-devel`), `EXTRA_DEB_PACKAGES` deb packages for
+Ubuntu/Debian (default `libclamav-dev`); the prepare workflow's
+`extra_packages` feeds whichever matches the distribution.
 Built binaries require compatible glibc, libstdc++, and runtime libraries
 on the destination; they are not universal Linux binaries.
 
@@ -107,13 +134,16 @@ Other inputs:
 | `build_target` | Optional explicit CMake target |
 | `cmake_options` | Shell-quoted CMake arguments, parsed without shell evaluation |
 | `extra_packages` | Optional RPM packages installed before configuration; prefer baking them into the SDK |
+| `extra_deb_packages` | The same, as deb packages, for `deb_distributions` SDKs |
 | `package_version` | Defaults to the Git tag or short commit SHA |
 | `artifact_retention_days` | Defaults to 14 |
 | `run_tests` | Defaults to false; requires a matching prebuilt MTR runtime when enabled |
 | `test_runtime` | Absolute path inside a custom SDK to that runtime |
 | `test_suite` | MTR suite name; defaults to component directory/repository name |
 | `package_formats` | `tgz`, `rpm` and/or `deb`, whitespace-separated; defaults to all three |
-| `el_versions` | EL SDKs to build on (`8`, `9`, `10`); defaults to `8`. RPMs are built on each, tgz/deb only on the oldest |
+| `el_versions` | EL SDKs to build on (`8`, `9`, `10`); defaults to `8`. RPMs are built on each, tgz/deb only on the oldest. Empty to build only Fedora RPMs |
+| `fedora_versions` | Fedora SDKs to build RPMs on (for example `43 44`); none by default |
+| `deb_distributions` | Ubuntu/Debian codenames to build native debs on (for example `noble trixie`); none by default, which builds one deb on the oldest EL |
 | `package_license` | License in rpm/deb metadata (for example `GPL-2.0-only`); defaults to `Unknown` |
 | `package_maintainer` | Debian `Maintainer`; defaults to the repository owner's GitHub noreply address |
 | `rpm_requires` | Optional RPM `Requires`, for example `mysql-community-server = 8.4.6` |
@@ -206,6 +236,7 @@ files are also packaged for the system layout used by MySQL's own packages:
 ```text
 mysql-component-uuid-v7-1.0.0-1.mysql8.4.6.el8.x86_64.rpm
 mysql-component-uuid-v7_1.0.0-1+mysql8.4.6_amd64.deb
+mysql-component-uuid-v7_1.0.0-1+mysql8.4.6~noble_amd64.deb   # deb_distributions
 ```
 
 The package name is `mysql-component-<name>` with `_` turned into `-` (a leading
@@ -223,12 +254,39 @@ RPM (`.el8`, `.el9`, `.el10`), built against that release's glibc and OpenSSL:
       el_versions: '8 10'
 ```
 
-The tarball and the deb are built only once, on the oldest EL selected, since
-its lower glibc requirement runs on the most systems. RPMs get automatic
-shared-library `Requires`; the `.deb` only gets what `deb_depends` lists, and
-its binary is the same EL-built library, so
+Fedora works the same way: each release in `fedora_versions` needs a
+`<version>-fcN` SDK image and adds its own RPM (`.fc43`, ...). Fedora builds
+only produce RPMs:
+
+```yaml
+      el_versions: '8'
+      fedora_versions: '43 44'
+```
+
+Debs are best built natively: each codename in `deb_distributions` needs a
+`<version>-<codename>` SDK image and produces a deb built against that
+release's glibc and OpenSSL, with the codename in its version (`~noble`):
+
+```yaml
+      package_formats: deb rpm tgz
+      el_versions: '8'
+      fedora_versions: '43 44 45'
+      deb_distributions: |
+        jammy
+        noble
+        resolute
+        stonking
+        bookworm
+        trixie
+        sid
+```
+
+The tarball is built only once, on the oldest EL selected, since its lower
+glibc requirement runs on the most systems. Without `deb_distributions`, a
+single deb is built there too: its binary is then the EL-built library, so
 check that its runtime libraries (for example OpenSSL 1.1 versus 3) exist on the
-target Debian/Ubuntu release. No dependency on a server package is added unless
+target Debian/Ubuntu release. RPMs get automatic shared-library `Requires`;
+debs only get what `deb_depends` lists (the same value for every codename). No dependency on a server package is added unless
 `rpm_requires`/`deb_depends` is set, because package names differ between
 MySQL Community, distribution and Percona builds.
 

@@ -245,7 +245,7 @@ EOF
       ;;
 
     deb)
-      command -v dpkg-deb >/dev/null || { echo 'dpkg-deb is required for deb packages (dnf install dpkg)' >&2; exit 1; }
+      command -v dpkg-deb >/dev/null || { echo 'dpkg-deb is required for deb packages (dnf install dpkg, or apt-get install dpkg)' >&2; exit 1; }
       case "$architecture" in
         x86_64) deb_architecture=amd64 ;;
         aarch64) deb_architecture=arm64 ;;
@@ -269,6 +269,12 @@ EOF
         (cd "$debroot" && find etc -type f -printf '/%p\n' | sort) > "${debroot}/DEBIAN/conffiles"
       fi
       deb_version="${system_version}-${system_release}+mysql${mysql_version}"
+      # Debs built on a Debian/Ubuntu SDK carry its codename (~noble, ~trixie)
+      # so each release's package has its own filename.
+      if [[ -n "${DEB_DISTRIBUTION:-}" ]]; then
+        [[ "$DEB_DISTRIBUTION" =~ ^[a-z]+$ ]] || { echo 'DEB_DISTRIBUTION must be a codename such as noble' >&2; exit 1; }
+        deb_version="${deb_version}~${DEB_DISTRIBUTION}"
+      fi
       {
         echo "Package: ${system_package_name}"
         echo "Version: ${deb_version}"

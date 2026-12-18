@@ -71,6 +71,10 @@ on:
         description: Optional RPM package specifications; prefer baking dependencies into the SDK
         default: ''
         type: string
+      extra_deb_packages:
+        description: Optional deb packages installed on deb_distributions SDKs; prefer baking dependencies into the SDK
+        default: ''
+        type: string
       test_runtime:
         description: Path inside a custom SDK to a matching prebuilt MySQL binary distribution with MTR
         default: ''
@@ -80,8 +84,16 @@ on:
         default: tgz rpm deb
         type: string
       el_versions:
-        description: Enterprise Linux SDK releases to build on (8, 9, 10) - whitespace-separated; RPMs are built on each, tgz/deb only on the oldest
+        description: Enterprise Linux SDK releases to build on (8, 9, 10) - whitespace-separated; RPMs are built on each, tgz/deb only on the oldest; empty to build only fedora_versions RPMs
         default: '8'
+        type: string
+      fedora_versions:
+        description: Fedora SDK releases to build RPMs on (e.g. 43 44) - whitespace-separated; each needs a <version>-fcN SDK image
+        default: ''
+        type: string
+      deb_distributions:
+        description: Ubuntu/Debian codenames to build native debs on (e.g. noble trixie) - whitespace-separated; each needs a <version>-<codename> SDK image. Empty builds one deb on the oldest EL
+        default: ''
         type: string
       package_license:
         description: License recorded in rpm/deb metadata, for example GPL-2.0-only
@@ -117,6 +129,8 @@ jobs:
           SDK_IMAGES: ${{ inputs.sdk_images }}
           PACKAGE_FORMATS: ${{ inputs.package_formats }}
           EL_VERSIONS: ${{ inputs.el_versions }}
+          FEDORA_VERSIONS: ${{ inputs.fedora_versions }}
+          DEB_DISTRIBUTIONS: ${{ inputs.deb_distributions }}
         run: |
           python3 - <<'PYTHON'
           import json, os, re
@@ -130,33 +144,72 @@ jobs:
           formats = os.environ.get('PACKAGE_FORMATS', 'tgz').split()
           if not formats or any(f not in ('tgz', 'rpm', 'deb') for f in formats):
               raise SystemExit('package_formats must list tgz, rpm and/or deb')
-          els = sorted(set(os.environ.get('EL_VERSIONS', '8').split()), key=int)
-          if not els or any(el not in ('8', '9', '10') for el in els):
+          els = os.environ.get('EL_VERSIONS', '8').split()
+          if any(el not in ('8', '9', '10') for el in els):
               raise SystemExit('el_versions must list 8, 9 and/or 10')
+          els = sorted(set(els), key=int)
+          fcs = os.environ.get('FEDORA_VERSIONS', '').split()
+          if any(not re.fullmatch(r'[1-9][0-9]', fc) for fc in fcs):
+              raise SystemExit('fedora_versions must list Fedora releases such as 43 44')
+          fcs = sorted(set(fcs), key=int)
+          if fcs and 'rpm' not in formats:
+              raise SystemExit('fedora_versions needs rpm in package_formats')
+          debs = []
+          for deb in os.environ.get('DEB_DISTRIBUTIONS', '').split():
+              if not re.fullmatch(r'[a-z]+', deb):
+                  raise SystemExit('deb_distributions must list Ubuntu/Debian codenames such as noble trixie')
+              if deb not in debs:
+                  debs.append(deb)
+          if debs and 'deb' not in formats:
+              raise SystemExit('deb_distributions needs deb in package_formats')
+          if not els and not fcs and not debs:
+              raise SystemExit('el_versions, fedora_versions and/or deb_distributions must list a release')
+          if not els and ('tgz' in formats or ('deb' in formats and not debs)):
+              raise SystemExit('tgz (and deb without deb_distributions) is built on the oldest EL release: list one in el_versions')
+          if not els and not fcs and 'rpm' in formats:
+              raise SystemExit('rpm needs el_versions and/or fedora_versions')
+          deb_labels = {
+              'jammy': 'Ubuntu 22.04', 'noble': 'Ubuntu 24.04', 'resolute': 'Ubuntu 26.04',
+              'stonking': 'Ubuntu 26.10', 'bookworm': 'Debian 12', 'trixie': 'Debian 13',
+              'forky': 'Debian 14', 'sid': 'Debian sid',
+          }
+          # (distribution, label, formats built there). The oldest EL (lowest
+          # glibc) builds the portable tarball, and the deb when no
+          # deb_distributions are listed; newer ELs and Fedora only add their
+          # own RPM; each Debian/Ubuntu release builds only its own deb.
+          targets = []
+          for el in els:
+              wanted = ('rpm', 'tgz', 'deb') if el == els[0] and not debs else ('rpm', 'tgz') if el == els[0] else ('rpm',)
+              targets.append(('el' + el, 'EL' + el, wanted))
+          targets += [('fc' + fc, 'Fedora ' + fc, ('rpm',)) for fc in fcs]
+          targets += [(deb, deb_labels.get(deb, deb), ('deb',)) for deb in debs]
           matrix = []
           for version in versions:
               if not isinstance(version, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
                   raise SystemExit('Use exact MySQL releases (x.y.z), not branches or wildcards')
-              for el in els:
-                  # The oldest EL (lowest glibc) builds the portable tarball and
-                  # deb; newer ones only add their own RPM.
-                  row_formats = [f for f in formats if el == els[0] or f == 'rpm']
+              for dist, label, wanted in targets:
+                  row_formats = [f for f in formats if f in wanted]
                   if not row_formats:
                       continue
                   # EL8 SDKs keep the plain version tag used before EL9/EL10 support.
-                  tag = version if el == '8' else version + '-el' + el
+                  tag = version if dist == 'el8' else version + '-' + dist
                   image = images.get(tag, os.environ['SDK_IMAGE'] + ':' + tag)
                   if not isinstance(image, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9./:@_-]*', image):
                       raise SystemExit('Invalid SDK image reference')
-                  row = {'mysql_version': version, 'el': el, 'image': image, 'formats': ' '.join(row_formats)}
+                  row = {'mysql_version': version, 'dist': dist, 'label': label,
+                         'image': image, 'formats': ' '.join(row_formats),
+                         # Native debs carry their codename in the version.
+                         'deb_suffix': dist if dist in debs else ''}
                   if row not in matrix:
                       matrix.append(row)
+          if len(matrix) > 256:
+              raise SystemExit('mysql_versions x (el_versions + fedora_versions + deb_distributions) must not exceed 256 builds')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('matrix=' + json.dumps({'include': matrix}) + '\n')
           PYTHON
 
   build:
-    name: MySQL ${{ matrix.mysql_version }} (EL${{ matrix.el }}, ${{ matrix.formats }})
+    name: MySQL ${{ matrix.mysql_version }} (${{ matrix.label }}, ${{ matrix.formats }})
     needs: versions
     runs-on: ubuntu-24.04
     strategy:
@@ -173,7 +226,8 @@ jobs:
       COMPONENT_LIBRARY: ${{ inputs.component_library }}
       CMAKE_OPTIONS: ${{ inputs.cmake_options }}
       MYSQL_VERSION: ${{ matrix.mysql_version }}
-      EL_VERSION: ${{ matrix.el }}
+      # SDK distribution: el8, el9, el10, fc43, noble, trixie...
+      DISTRIBUTION: ${{ matrix.dist }}
       PACKAGE_FORMATS: ${{ matrix.formats }}
     steps:
       - name: Check out component repository at triggering commit
@@ -191,10 +245,15 @@ jobs:
           test "$(cat /home/buildbot/mysql-sdk-version)" = "$MYSQL_VERSION" || {
             echo '::error::SDK version does not match the requested MySQL release'; exit 1;
           }
-          # Images prepared before EL9/EL10 support do not record it and are EL8.
-          sdk_el="$(cat /home/buildbot/mysql-sdk-el 2>/dev/null || echo 8)"
-          test "$sdk_el" = "$EL_VERSION" || {
-            echo "::error::SDK image is EL$sdk_el, expected EL$EL_VERSION"; exit 1;
+          # Images prepared before Fedora support record only their EL release,
+          # and those prepared before EL9/EL10 support nothing: they are EL8.
+          if [[ -f /home/buildbot/mysql-sdk-dist ]]; then
+            sdk_dist="$(cat /home/buildbot/mysql-sdk-dist)"
+          else
+            sdk_dist="el$(cat /home/buildbot/mysql-sdk-el 2>/dev/null || echo 8)"
+          fi
+          test "$sdk_dist" = "$DISTRIBUTION" || {
+            echo "::error::SDK image is $sdk_dist, expected $DISTRIBUTION"; exit 1;
           }
           test -f /home/buildbot/mysql-server/build/CMakeCache.txt
           test -x /home/buildbot/bin/build-component
@@ -207,11 +266,23 @@ jobs:
       - name: Install optional component dependencies
         env:
           EXTRA_PACKAGES: ${{ inputs.extra_packages }}
+          EXTRA_DEB_PACKAGES: ${{ inputs.extra_deb_packages }}
         run: |
           set -euo pipefail
-          if [[ -n "$EXTRA_PACKAGES" ]]; then
+          if command -v apt-get >/dev/null; then
+            if [[ -n "$EXTRA_DEB_PACKAGES" ]]; then
+              read -r -a packages <<< "$EXTRA_DEB_PACKAGES"
+              apt-get update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -- "${packages[@]}"
+            fi
+          elif [[ -n "$EXTRA_PACKAGES" ]]; then
             read -r -a packages <<< "$EXTRA_PACKAGES"
-            dnf install -y -- "${packages[@]}"
+            # Some dnf5 releases (Fedora 43) reject "--" after install, so
+            # refuse names that dnf could read as options instead.
+            for package in "${packages[@]}"; do
+              [[ "$package" != -* ]] || { echo "::error::Invalid package name in extra_packages: $package"; exit 1; }
+            done
+            dnf install -y "${packages[@]}"
           fi
 
       - name: Install packaging tools
@@ -222,7 +293,12 @@ jobs:
           [[ " $PACKAGE_FORMATS " != *" rpm "* ]] || command -v rpmbuild >/dev/null || tools+=(rpm-build)
           [[ " $PACKAGE_FORMATS " != *" deb "* ]] || command -v dpkg-deb >/dev/null || tools+=(dpkg)
           if (( ${#tools[@]} )); then
-            dnf install -y -- "${tools[@]}"
+            if command -v apt-get >/dev/null; then
+              apt-get update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${tools[@]}"
+            else
+              dnf install -y "${tools[@]}"
+            fi
           fi
 
       - name: Build only the component target
@@ -300,6 +376,7 @@ jobs:
           PACKAGE_MAINTAINER: ${{ inputs.package_maintainer }}
           RPM_REQUIRES: ${{ inputs.rpm_requires }}
           DEB_DEPENDS: ${{ inputs.deb_depends }}
+          DEB_DISTRIBUTION: ${{ matrix.deb_suffix }}
         shell: bash
         run: |
           set -euo pipefail
@@ -324,7 +401,7 @@ jobs:
       - name: Upload package
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.package.outputs.basename }}-el${{ matrix.el }}
+          name: ${{ steps.package.outputs.basename }}-${{ matrix.dist }}
           path: |
             dist/*.tar.gz
             dist/*.rpm

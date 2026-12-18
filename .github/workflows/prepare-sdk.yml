@@ -6,21 +6,21 @@ on:
         description: Exact released MySQL version (x.y.z)
         required: true
         type: string
-      el_version:
-        description: Enterprise Linux release of the SDK (and of its RPMs)
+      distribution:
+        description: Distribution of the SDK (and of its packages) - Enterprise Linux (elN), Fedora (fcN), or an Ubuntu/Debian codename
         type: choice
-        options: ['8', '9', '10']
-        default: '8'
+        options: [el8, el9, el10, fc43, fc44, fc45, jammy, noble, resolute, stonking, bookworm, trixie, sid]
+        default: el8
       image_repository:
         description: Registry repository to publish
         default: quay.io/lefred14/mysql-component-build
         type: string
       extra_packages:
-        description: RPM dependencies baked into the SDK (prefer pinned package versions)
+        description: Dependencies baked into the SDK - RPM names for el/fc, deb names for Ubuntu/Debian (prefer pinned package versions)
         default: ''
         type: string
       base_image:
-        description: Base image; empty uses the MariaDB EL8 build worker for 8, almalinux:N otherwise (use a digest for reproducibility)
+        description: Base image; empty uses the MariaDB EL8 build worker for el8, almalinux:N for elN, fedora:N for fcN, ubuntu:<codename> or debian:<codename> (use a digest for reproducibility)
         default: ''
         type: string
 permissions:
@@ -33,30 +33,35 @@ jobs:
       IMAGE: ${{ inputs.image_repository }}
       EXTRA_PACKAGES: ${{ inputs.extra_packages }}
       BASE_IMAGE: ${{ inputs.base_image }}
-      EL_VERSION: ${{ inputs.el_version }}
+      DISTRIBUTION: ${{ inputs.distribution }}
     steps:
       - uses: actions/checkout@v5
       - name: Configure SDK without compiling MySQL
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected exact x.y.z release'; exit 1; }
-          if [[ -z "$BASE_IMAGE" ]]; then
-            if [[ "$EL_VERSION" == 8 ]]; then
-              BASE_IMAGE=quay.io/mariadb-foundation/bb-worker:almalinux8-bintar
-            else
-              BASE_IMAGE="docker.io/library/almalinux:$EL_VERSION"
-            fi
-          fi
+          [[ "$DISTRIBUTION" =~ ^((el|fc)[0-9]+|[a-z]+)$ ]] || { echo 'Expected elN, fcN or a Debian/Ubuntu codename'; exit 1; }
+          case "$DISTRIBUTION" in
+            el8) default_image=quay.io/mariadb-foundation/bb-worker:almalinux8-bintar ;;
+            el[0-9]*) default_image="docker.io/library/almalinux:${DISTRIBUTION#el}" ;;
+            fc[0-9]*) default_image="docker.io/library/fedora:${DISTRIBUTION#fc}" ;;
+            jammy|noble|resolute|stonking) default_image="docker.io/library/ubuntu:$DISTRIBUTION" ;;
+            *) default_image="docker.io/library/debian:$DISTRIBUTION" ;;
+          esac
+          BASE_IMAGE="${BASE_IMAGE:-$default_image}"
+          # Debian/Ubuntu SDKs take deb package names.
+          extra_arg=EXTRA_PACKAGES
+          [[ "$DISTRIBUTION" =~ ^(el|fc)[0-9]+$ ]] || extra_arg=EXTRA_DEB_PACKAGES
           # EL8 images keep the plain version tag used before EL9/EL10 support.
           tag="$VERSION"
-          [[ "$EL_VERSION" == 8 ]] || tag="$VERSION-el$EL_VERSION"
+          [[ "$DISTRIBUTION" == el8 ]] || tag="$VERSION-$DISTRIBUTION"
           echo "TAG=$tag" >> "$GITHUB_ENV"
           podman build -f sdk/Containerfile -t "$IMAGE:$tag" \
             --build-arg "MYSQL_VERSION=$VERSION" \
             --build-arg "BASE_IMAGE=$BASE_IMAGE" \
-            --build-arg "EXTRA_PACKAGES=$EXTRA_PACKAGES" .
-          test "$(podman run --rm "$IMAGE:$tag" cat /home/buildbot/mysql-sdk-el)" = "$EL_VERSION" || {
-            echo "::error::Base image $BASE_IMAGE is not EL$EL_VERSION"; exit 1;
+            --build-arg "$extra_arg=$EXTRA_PACKAGES" .
+          test "$(podman run --rm "$IMAGE:$tag" cat /home/buildbot/mysql-sdk-dist)" = "$DISTRIBUTION" || {
+            echo "::error::Base image $BASE_IMAGE is not $DISTRIBUTION"; exit 1;
           }
       - name: Publish SDK
         env:

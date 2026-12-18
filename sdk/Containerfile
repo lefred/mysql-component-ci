@@ -1,40 +1,81 @@
-# EL8 keeps the MariaDB build worker; EL9/EL10 start from plain AlmaLinux:
+# EL8 keeps the MariaDB build worker; EL9/EL10 start from plain AlmaLinux,
+# Fedora, Debian and Ubuntu from their official images:
 #   --build-arg BASE_IMAGE=docker.io/library/almalinux:10
+#   --build-arg BASE_IMAGE=docker.io/library/fedora:43
+#   --build-arg BASE_IMAGE=docker.io/library/ubuntu:noble
+#   --build-arg BASE_IMAGE=docker.io/library/debian:trixie
 ARG BASE_IMAGE=quay.io/mariadb-foundation/bb-worker:almalinux8-bintar
 FROM ${BASE_IMAGE}
 USER root
+# Extra packages for RPM-based (EL, Fedora) and for Debian/Ubuntu images.
 ARG EXTRA_PACKAGES="clamav-devel"
+ARG EXTRA_DEB_PACKAGES="libclamav-dev"
 ARG MYSQL_VERSION
 # Each MySQL release pins the gcc-toolset its CMake looks for on EL8/EL9
 # (8.0/8.4: 12, 9.0-9.3: 13, 9.4+: 13/14), so install the one(s) its
-# CMakeLists.txt names. EL10 uses the system GCC. The EL release is recorded
-# so the build workflow can check it.
+# CMakeLists.txt names. EL10, Fedora, Debian and Ubuntu use the system GCC.
+# The distribution (el8, el10, fc43, noble, trixie, sid...) is recorded so the
+# build workflow can check it; EL images also record their EL release, as
+# images did before Fedora support. debian:sid reports the testing codename,
+# so it is told apart by its apt suite. Ubuntu 23.04+ images ship an "ubuntu"
+# user with UID 1000, which is removed so buildbot keeps UID 1000.
 RUN set -eux; \
-    el="$(. /etc/os-release && echo "${VERSION_ID%%.*}")"; \
-    case "$el" in 8|9|10) ;; *) echo "Unsupported EL release: $el" >&2; exit 1 ;; esac; \
-    dnf install -y dnf-plugins-core epel-release; \
-    if [ "$el" = 8 ]; then dnf config-manager --set-enabled powertools; else dnf config-manager --set-enabled crb; fi; \
-    dnf install -y --allowerasing \
-      gcc gcc-c++ make cmake bison flex perl git python3 which findutils procps-ng diffutils file \
-      openssl-devel ncurses-devel zlib-devel libtirpc-devel rpcgen libaio-devel numactl-devel \
-      systemd-devel libcurl-devel libarchive-devel \
-      rpm-build dpkg ca-certificates curl tar gzip bzip2 \
-      ${EXTRA_PACKAGES}; \
-    if [ "$el" != 10 ]; then \
-      echo "${MYSQL_VERSION}" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; \
-      toolsets="$(curl -fsSL --retry 3 "https://raw.githubusercontent.com/mysql/mysql-server/mysql-${MYSQL_VERSION}/CMakeLists.txt" \
-        | grep -oE '/opt/rh/gcc-toolset-[0-9]+' | sed 's|.*-||' | sort -u)"; \
-      [ -n "$toolsets" ] || { echo "No gcc-toolset found in MySQL ${MYSQL_VERSION} CMakeLists.txt" >&2; exit 1; }; \
-      pkgs=; \
-      for t in $toolsets; do \
-        pkgs="$pkgs gcc-toolset-$t-gcc gcc-toolset-$t-gcc-c++ gcc-toolset-$t-binutils gcc-toolset-$t-annobin-annocheck gcc-toolset-$t-annobin-plugin-gcc"; \
-      done; \
-      dnf install -y $pkgs; \
+    os="$(. /etc/os-release && echo "$ID")"; \
+    el=; \
+    case "$os" in \
+      fedora) \
+        dist="fc$(. /etc/os-release && echo "$VERSION_ID")"; family=rpm ;; \
+      debian|ubuntu) \
+        family=deb; \
+        dist="$(. /etc/os-release && echo "${VERSION_CODENAME:-}")"; \
+        if [ "$os" = debian ] && grep -qs '^Suites:.*\bsid\b' /etc/apt/sources.list.d/debian.sources; then dist=sid; fi; \
+        [ -n "$dist" ] || { echo "Cannot determine the $os codename" >&2; exit 1; } ;; \
+      *) \
+        el="$(. /etc/os-release && echo "${VERSION_ID%%.*}")"; dist="el$el"; family=rpm; \
+        case "$el" in 8|9|10) ;; *) echo "Unsupported EL release: $el" >&2; exit 1 ;; esac ;; \
+    esac; \
+    if [ "$family" = deb ]; then \
+      export DEBIAN_FRONTEND=noninteractive; \
+      apt-get update; \
+      apt-get install -y --no-install-recommends \
+        build-essential cmake bison flex perl git python3 findutils procps diffutils file pkg-config \
+        libssl-dev libncurses-dev zlib1g-dev libtirpc-dev rpcsvc-proto libaio-dev libnuma-dev \
+        libsystemd-dev libcurl4-openssl-dev libarchive-dev \
+        dpkg-dev binutils ca-certificates curl tar gzip bzip2 \
+        ${EXTRA_DEB_PACKAGES}; \
+      rm -rf /var/lib/apt/lists/*; \
+    else \
+      if [ -n "$el" ]; then \
+        dnf install -y dnf-plugins-core epel-release; \
+        if [ "$el" = 8 ]; then dnf config-manager --set-enabled powertools; else dnf config-manager --set-enabled crb; fi; \
+      fi; \
+      dnf install -y --allowerasing \
+        gcc gcc-c++ make cmake bison flex perl git python3 which findutils procps-ng diffutils file \
+        openssl-devel ncurses-devel zlib-devel libtirpc-devel rpcgen libaio-devel numactl-devel \
+        systemd-devel libcurl-devel libarchive-devel \
+        rpm-build dpkg ca-certificates curl tar gzip bzip2 \
+        ${EXTRA_PACKAGES}; \
+      if [ -n "$el" ] && [ "$el" != 10 ]; then \
+        echo "${MYSQL_VERSION}" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; \
+        toolsets="$(curl -fsSL --retry 3 "https://raw.githubusercontent.com/mysql/mysql-server/mysql-${MYSQL_VERSION}/CMakeLists.txt" \
+          | grep -oE '/opt/rh/gcc-toolset-[0-9]+' | sed 's|.*-||' | sort -u)"; \
+        [ -n "$toolsets" ] || { echo "No gcc-toolset found in MySQL ${MYSQL_VERSION} CMakeLists.txt" >&2; exit 1; }; \
+        pkgs=; \
+        for t in $toolsets; do \
+          pkgs="$pkgs gcc-toolset-$t-gcc gcc-toolset-$t-gcc-c++ gcc-toolset-$t-binutils gcc-toolset-$t-annobin-annocheck gcc-toolset-$t-annobin-plugin-gcc"; \
+        done; \
+        dnf install -y $pkgs; \
+      fi; \
+      dnf clean all; \
     fi; \
-    dnf clean all; \
-    id buildbot >/dev/null 2>&1 || useradd -m -u 1000 -s /bin/bash buildbot; \
+    if ! id buildbot >/dev/null 2>&1; then \
+      other="$(getent passwd 1000 | cut -d: -f1 || true)"; \
+      if [ -n "$other" ]; then userdel -r "$other" 2>/dev/null || userdel "$other"; fi; \
+      useradd -m -u 1000 -s /bin/bash buildbot; \
+    fi; \
     mkdir -p /home/buildbot/bin; \
-    printf '%s\n' "$el" > /home/buildbot/mysql-sdk-el
+    printf '%s\n' "$dist" > /home/buildbot/mysql-sdk-dist; \
+    if [ -n "$el" ]; then printf '%s\n' "$el" > /home/buildbot/mysql-sdk-el; fi
 COPY sdk/prepare /home/buildbot/bin/prepare-component-sdk
 RUN chmod 0755 /home/buildbot/bin/prepare-component-sdk && chown -R buildbot:buildbot /home/buildbot
 USER buildbot

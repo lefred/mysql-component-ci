@@ -308,13 +308,13 @@ helper), keeps them in its repository:
 
 They are optional and used as they are; each format gets only its own. The
 rpm and deb are built for every codename and EL release from the same scripts,
-so they must work on all of them. SDK images prepared before this support
-ignore `packaging/`: the workflow then stops with an error asking to rebuild
-the image.
+so they must work on all of them.
 
-SDK images prepared before rpm/deb support install `rpm-build`/`dpkg` on the fly
-but carry the old `package-component`; the workflow then stops with an error
-unless `package_formats: tgz`. Rebuild those images to get the new helper.
+The workflow runs `build-component` and `package-component` from this
+repository, at the `ci_ref` input (default `main`), not the copies baked into
+the SDK image, so a change to them needs no image rebuild. If you call the
+workflow at another ref than `@main`, set `ci_ref` to the same ref. SDK images
+prepared before rpm/deb support install `rpm-build`/`dpkg` on the fly.
 
 ## Optional MTR tests
 

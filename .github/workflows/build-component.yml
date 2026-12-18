@@ -115,6 +115,10 @@ on:
         description: Optional Debian Depends value, for example mysql-server (= 8.4.6-1ubuntu24.04)
         default: ''
         type: string
+      ci_ref:
+        description: Ref of lefred/mysql-component-ci whose build-component and package-component run; set it to the ref after @ in uses
+        default: main
+        type: string
 
 permissions:
   contents: read
@@ -248,6 +252,26 @@ jobs:
           path: component-source
           submodules: recursive
 
+      # Run build-component and package-component from this repository, at
+      # ci_ref, rather than the copies baked into the SDK image: a helper
+      # change then needs no image rebuild.
+      - name: Check out CI helper scripts
+        uses: actions/checkout@v5
+        with:
+          repository: lefred/mysql-component-ci
+          ref: ${{ inputs.ci_ref }}
+          path: component-ci
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Install CI helper scripts
+        run: |
+          set -euo pipefail
+          ci="$GITHUB_WORKSPACE/component-ci"
+          echo "CI helpers from $(git -C "$ci" rev-parse HEAD 2>/dev/null || echo 'checkout without git')"
+          chmod 0755 "$ci/scripts/build-component" "$ci/scripts/package-component"
+          echo "CI_BIN=$ci/scripts" >> "$GITHUB_ENV"
+
       - name: Verify prepared SDK and test runtime
         env:
           RUN_TESTS: ${{ inputs.run_tests }}
@@ -268,8 +292,8 @@ jobs:
             echo "::error::SDK image is $sdk_dist, expected $DISTRIBUTION"; exit 1;
           }
           test -f /home/buildbot/mysql-server/build/CMakeCache.txt
-          test -x /home/buildbot/bin/build-component
-          test -x /home/buildbot/bin/package-component
+          test -x "$CI_BIN/build-component"
+          test -x "$CI_BIN/package-component"
           if [[ "$RUN_TESTS" == true && ( "$TEST_RUNTIME" != /* || ! -f "$TEST_RUNTIME/mysql-test/mysql-test-run.pl" ) ]]; then
             echo '::error::run_tests requires test_runtime pointing to a matching prebuilt MySQL distribution with MTR. Use run_tests: false for SDK-only builds.'
             exit 1
@@ -327,7 +351,7 @@ jobs:
           # on reconfigure runs dpkg-buildflags from build/, where Ubuntu 24.04+
           # dpkg fails on that changelog. It is regenerated after the flags are read.
           rm -rf /home/buildbot/mysql-server/build/debian
-          /home/buildbot/bin/build-component "$COMPONENT_REPOSITORY" "$BUILD_TARGET"
+          "$CI_BIN/build-component" "$COMPONENT_REPOSITORY" "$BUILD_TARGET"
 
       - name: Run MTR using prebuilt runtime
         if: ${{ inputs.run_tests }}
@@ -396,18 +420,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Images prepared before rpm/deb support carry an older helper.
-          helper=/home/buildbot/bin/package-component
-          read -r -a formats <<< "$PACKAGE_FORMATS"
-          if [[ "${formats[*]}" != tgz ]] && ! grep -q PACKAGE_FORMATS "$helper"; then
-            echo '::error::This SDK image predates rpm/deb packaging; rebuild it or set package_formats: tgz'
-            exit 1
-          fi
-          if [[ -d "$GITHUB_WORKSPACE/component-source/packaging" ]] && ! grep -q packaging_dir "$helper"; then
-            echo '::error::The component has a packaging/ directory, but this SDK image predates maintainer scripts; rebuild it'
-            exit 1
-          fi
-          "$helper"
+          "$CI_BIN/package-component"
           shopt -s nullglob
           cd dist
           for package in *.rpm; do

@@ -74,7 +74,9 @@ def main():
         run(['git', 'submodule', 'update', '--init', '--recursive'], component)
     if not (component / 'CMakeLists.txt').is_file():
         fail('Component CMakeLists.txt missing: ' + str(component))
-    run(['cmake', '..'] + shlex.split(os.environ.get('CMAKE_OPTIONS', '')), build)
+    # MySQL runs dpkg-buildflags from CMake's working directory, where Ubuntu
+    # 24.04+ dpkg chokes on the debian/changelog MySQL generated in build/.
+    run(['cmake', '-S', str(root), '-B', str(build)] + shlex.split(os.environ.get('CMAKE_OPTIONS', '')), '/')
     help_text = run(['cmake', '--build', '.', '--target', 'help'], build, True)
     target = detect((component / 'CMakeLists.txt').read_text(), help_text,
                     sys.argv[2] if len(sys.argv) == 3 else '')

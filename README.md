@@ -150,6 +150,7 @@ Other inputs:
 | `el_versions` | EL SDKs to build on (`8`, `9`, `10`); defaults to `8`. RPMs are built on each, tgz/deb only on the oldest. Empty to build only Fedora RPMs |
 | `fedora_versions` | Fedora SDKs to build RPMs on (for example `43 44`); none by default |
 | `deb_distributions` | Ubuntu/Debian codenames to build native debs on (for example `noble trixie`); none by default, which builds one deb on the oldest EL |
+| `exclude` | Builds to skip, as `<mysql_version>-<distribution>` (for example `9.7.2-stonking`), when an SDK cannot exist for that pair |
 | `package_license` | License in rpm/deb metadata (for example `GPL-2.0-only`); defaults to `Unknown` |
 | `package_maintainer` | Debian `Maintainer`; defaults to the repository owner's GitHub noreply address |
 | `rpm_requires` | Optional RPM `Requires`, for example `mysql-community-server = 8.4.6` |

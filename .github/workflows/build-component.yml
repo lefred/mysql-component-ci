@@ -95,6 +95,10 @@ on:
         description: Ubuntu/Debian codenames to build native debs on (e.g. noble trixie) - whitespace-separated; each needs a <version>-<codename> SDK image. Empty builds one deb on the oldest EL
         default: ''
         type: string
+      exclude:
+        description: Builds to skip, as <mysql_version>-<distribution> (e.g. 9.7.2-stonking 9.7.2-el8) - whitespace-separated
+        default: ''
+        type: string
       package_license:
         description: License recorded in rpm/deb metadata, for example GPL-2.0-only
         default: Unknown
@@ -131,6 +135,7 @@ jobs:
           EL_VERSIONS: ${{ inputs.el_versions }}
           FEDORA_VERSIONS: ${{ inputs.fedora_versions }}
           DEB_DISTRIBUTIONS: ${{ inputs.deb_distributions }}
+          EXCLUDE: ${{ inputs.exclude }}
         run: |
           python3 - <<'PYTHON'
           import json, os, re
@@ -183,11 +188,18 @@ jobs:
               targets.append(('el' + el, 'EL' + el, wanted))
           targets += [('fc' + fc, 'Fedora ' + fc, ('rpm',)) for fc in fcs]
           targets += [(deb, deb_labels.get(deb, deb), ('deb',)) for deb in debs]
+          excluded = set(os.environ.get('EXCLUDE', '').split())
+          valid = {v + '-' + t[0] for v in versions if isinstance(v, str) for t in targets}
+          unknown = sorted(excluded - valid)
+          if unknown:
+              raise SystemExit('exclude lists builds that are not requested: ' + ' '.join(unknown))
           matrix = []
           for version in versions:
               if not isinstance(version, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
                   raise SystemExit('Use exact MySQL releases (x.y.z), not branches or wildcards')
               for dist, label, wanted in targets:
+                  if version + '-' + dist in excluded:
+                      continue
                   row_formats = [f for f in formats if f in wanted]
                   if not row_formats:
                       continue
@@ -311,6 +323,10 @@ jobs:
           set -euo pipefail
           # The source tree belongs to buildbot; checkout and build run as container root.
           git config --global --add safe.directory /home/buildbot/mysql-server
+          # MySQL's configure generates its deb packaging in build/debian, and
+          # on reconfigure runs dpkg-buildflags from build/, where Ubuntu 24.04+
+          # dpkg fails on that changelog. It is regenerated after the flags are read.
+          rm -rf /home/buildbot/mysql-server/build/debian
           /home/buildbot/bin/build-component "$COMPONENT_REPOSITORY" "$BUILD_TARGET"
 
       - name: Run MTR using prebuilt runtime
